@@ -41,6 +41,8 @@ jobs:
           mkdir -p ~/.android
           echo "$KEY" | base64 -d > ~/.android/debug.keystore
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey > /dev/null
+          # Without this, the build looks in another folder on GitHub's machines and makes a new key there.
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
       - name: Get Flutter
         run: |
           git clone --quiet --depth 1 --branch 3.44.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
@@ -53,6 +55,14 @@ jobs:
         run: |
           flutter build apk --release --target-platform android-arm,android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/AuxShift.apk"
+      - name: Check the signature
+        run: |
+          want=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2> /dev/null | sha256sum | cut -d ' ' -f 1)
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner
+          if ! "$signer" verify --print-certs AuxShift.apk | grep -q "SHA-256 digest: $want"; then
+            echo "::error::AuxShift.apk is not signed with the key from ANDROID_KEYSTORE, so phones would refuse the update."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with: { name: android, path: AuxShift.apk, if-no-files-found: error }
 

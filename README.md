@@ -135,6 +135,8 @@ It works while the phone is connected to AuxShift and **Settings > Phone remote*
 
 ## How it works
 
+More detail is in the [guides](docs/README.md).
+
 `adb` connects to the phone, scrcpy captures and plays its sound, and AuxShift keeps the stream running and mutes either side in the Windows volume mixer. A small helper runs on the phone while it is connected, to pause apps and send media keys. It is written in C# with Windows Forms and built with the compiler included in Windows.
 
 | File | Purpose |
@@ -150,6 +152,7 @@ It works while the phone is connected to AuxShift and **Settings > Phone remote*
 | `src/Mic.cs` | Phone microphone |
 | `src/Mixer.cs` | Muting and volume of apps |
 | `src/Audio.cs`, `src/AdbLink.cs` | Windows audio and adb access |
+| `src/Unpack.cs` | Files carried inside the downloaded exe |
 
 `phone/auxshift-helper.jar` is built from `phone/AuxHelper.java` with `phone/build.ps1`.
 
