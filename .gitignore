@@ -1,0 +1,9 @@
+# Built or downloaded by install.ps1
+*.exe
+scrcpy/
+
+# Personal: logs, phone serial number, network address, app settings
+log.txt
+wireless.txt
+wifi-delay.txt
+muted-apps.txt

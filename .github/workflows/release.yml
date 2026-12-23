@@ -1,0 +1,36 @@
+# Pushing a version tag (for example v1.0.0) builds AuxShift and publishes it as a release.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: powershell
+        run: ./install.ps1 -BuildOnly
+      - name: Package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = 'AuxShift'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item AuxShift.exe, README.md, LICENSE, THIRD-PARTY.md, scrcpy, docs $dir -Recurse
+          $zip = "AuxShift-$env:GITHUB_REF_NAME-win64.zip"
+          Compress-Archive $dir $zip
+          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File "$zip.sha256" -Encoding ascii
+      - name: Publish
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = "AuxShift-$env:GITHUB_REF_NAME-win64.zip", "AuxShift-$env:GITHUB_REF_NAME-win64.zip.sha256"
+          $existing = gh release list --json tagName --jq '.[].tagName'
+          if ($existing -contains $env:GITHUB_REF_NAME) { gh release upload $env:GITHUB_REF_NAME $files --clobber }
+          else { gh release create $env:GITHUB_REF_NAME $files --title "AuxShift $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
