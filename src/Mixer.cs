@@ -1,86 +1,154 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 
 public enum Mode { Laptop, Phone, Both }
 
-// Mutes/unmutes individual apps in the Windows volume mixer.
-// Windows remembers per-app mutes, so everything we mute is recorded on disk
-// until it has been unmuted again (survives crashes and apps closing).
+// Mutes apps and sets their level in the Windows volume mixer.
+// Windows remembers both per app, so everything we change is recorded on disk
+// until it has been put back (survives crashes and apps closing).
 public class Mixer
 {
-    readonly string stateFile;
+    readonly string mutedFile, volumeFile;
     readonly HashSet<string> mutedByUs = new HashSet<string>();
     readonly HashSet<string> handled = new HashSet<string>(); // session instances muted once this round
+    readonly Dictionary<string, float> original = new Dictionary<string, float>(); // app -> its own volume
+    readonly Dictionary<string, float> applied = new Dictionary<string, float>();  // session instance -> what we set
+    readonly Dictionary<uint, string> names = new Dictionary<uint, string>();
+    readonly uint self = (uint)Process.GetCurrentProcess().Id;
+    float lastLevel = 1;
     bool wasPhone;
 
-    public Mixer(string stateFile)
+    public float PhoneLevel = 1, LaptopLevel = 1;
+    public HashSet<string> KeepAudible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    public Mixer(string folder)
     {
-        this.stateFile = stateFile;
-        if (File.Exists(stateFile))
-            foreach (string l in File.ReadAllLines(stateFile)) if (l.Length > 0) mutedByUs.Add(l);
+        mutedFile = Path.Combine(folder, "muted-apps.txt");
+        volumeFile = Path.Combine(folder, "app-volumes.txt");
+        if (File.Exists(mutedFile))
+            foreach (string l in File.ReadAllLines(mutedFile)) if (l.Length > 0) mutedByUs.Add(l);
+        if (File.Exists(volumeFile))
+            foreach (string l in File.ReadAllLines(volumeFile))
+            {
+                int t = l.IndexOf('\t'); float v;
+                if (t > 0 && float.TryParse(l.Substring(0, t), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) original[l.Substring(t + 1)] = v;
+            }
     }
 
-    // phonePid = 0 when the phone is not streaming: the laptop is then always audible.
+    // phonePid = 0 when the phone is not streaming: the laptop is then always audible at its own volume.
     public void Apply(Mode mode, int phonePid)
     {
         bool phoneOnly = mode == Mode.Phone && phonePid != 0;
+        float level = phonePid != 0 ? LaptopLevel : 1;
         if (phoneOnly && !wasPhone) handled.Clear();
         wasPhone = phoneOnly;
-        var restored = new HashSet<string>();
+        var unmuted = new HashSet<string>(); var reset = new HashSet<string>();
+        bool newVolumes = false;
 
         ForEachSession(delegate(IAudioSessionControl2 c, ISimpleAudioVolume v)
         {
             uint pid; c.GetProcessId(out pid);
+            if (pid == self) return; // our own microphone feed
             bool muted; v.GetMute(out muted);
+            float now; v.GetMasterVolume(out now);
             Guid ctx = Guid.Empty;
             if (phonePid != 0 && pid == phonePid)
             {
                 bool want = mode == Mode.Laptop;
                 if (muted != want) v.SetMute(want, ref ctx);
+                if (Differs(now, PhoneLevel)) v.SetMasterVolume(PhoneLevel, ref ctx);
                 return;
             }
             string id, inst;
             c.GetSessionIdentifier(out id);
             c.GetSessionInstanceIdentifier(out inst);
             if (string.IsNullOrEmpty(id)) return;
-            if (phoneOnly)
+            inst = inst ?? id;
+
+            if (phoneOnly && !KeepAudible.Contains(NameOf(pid)))
             {
                 // Only once per session, so un-muting an app by hand is respected.
-                if (handled.Add(inst ?? id) && !muted)
+                if (handled.Add(inst) && !muted)
                 {
-                    if (mutedByUs.Add(id)) Save(); // record first, then mute
+                    if (mutedByUs.Add(id)) SaveMuted(); // record first, then mute
                     v.SetMute(true, ref ctx);
                 }
             }
             else if (mutedByUs.Contains(id))
             {
-                if (v.SetMute(false, ref ctx) == 0) restored.Add(id);
+                handled.Remove(inst);
+                if (v.SetMute(false, ref ctx) == 0) unmuted.Add(id);
+            }
+
+            float own, set;
+            if (level < 0.995f)
+            {
+                if (!original.TryGetValue(id, out own)) { original[id] = own = now; newVolumes = true; SaveVolumes(); }
+                else if (applied.TryGetValue(inst, out set) && Differs(now, set) && lastLevel > 0.02f)
+                { original[id] = own = Math.Min(1, now / lastLevel); newVolumes = true; } // changed by hand
+                float target = own * level;
+                if (Differs(now, target)) v.SetMasterVolume(target, ref ctx);
+                applied[inst] = target;
+            }
+            else if (original.TryGetValue(id, out own))
+            {
+                if (v.SetMasterVolume(own, ref ctx) == 0) reset.Add(id);
+                applied.Remove(inst);
             }
         });
 
-        if (restored.Count > 0) { mutedByUs.ExceptWith(restored); Save(); }
+        lastLevel = level;
+        if (unmuted.Count > 0) { mutedByUs.ExceptWith(unmuted); SaveMuted(); }
+        foreach (string id in reset) original.Remove(id);
+        if (reset.Count > 0 || newVolumes) SaveVolumes();
     }
 
-    void Save() { File.WriteAllLines(stateFile, new List<string>(mutedByUs).ToArray()); }
+    static bool Differs(float a, float b) { return Math.Abs(a - b) > 0.004f; }
 
-    public static List<string> Describe()
+    void SaveMuted() { File.WriteAllLines(mutedFile, new List<string>(mutedByUs).ToArray()); }
+
+    void SaveVolumes()
     {
-        var r = new List<string>();
+        var l = new List<string>();
+        foreach (var p in original) l.Add(p.Value.ToString("R", CultureInfo.InvariantCulture) + "\t" + p.Key);
+        File.WriteAllLines(volumeFile, l.ToArray());
+    }
+
+    string NameOf(uint pid)
+    {
+        string n;
+        if (names.TryGetValue(pid, out n)) return n;
+        if (names.Count > 500) names.Clear();
+        return names[pid] = ProcessName(pid);
+    }
+
+    static string ProcessName(uint pid)
+    {
+        if (pid == 0) return "";
+        try { using (Process p = Process.GetProcessById((int)pid)) return p.ProcessName; } catch { return ""; }
+    }
+
+    // Names of the laptop apps that currently have a sound session.
+    public static List<string> Apps()
+    {
+        var r = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        int self = Process.GetCurrentProcess().Id;
         ForEachSession(delegate(IAudioSessionControl2 c, ISimpleAudioVolume v)
         {
             uint pid; c.GetProcessId(out pid);
-            bool m; v.GetMute(out m);
-            int st; c.GetState(out st);
-            r.Add(pid + " muted=" + m + " state=" + st);
+            string n = ProcessName(pid);
+            if (n != "" && n != "scrcpy" && pid != self) r.Add(n);
         });
-        return r;
+        return new List<string>(r);
     }
 
-    delegate void SessionAction(IAudioSessionControl2 c, ISimpleAudioVolume v);
+    internal delegate void SessionAction(IAudioSessionControl2 c, ISimpleAudioVolume v);
 
-    static void ForEachSession(SessionAction act)
+    internal static void ForEachSession(SessionAction act)
     {
         var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         IMMDeviceCollection devs = null;
@@ -101,55 +169,15 @@ public class Mixer
                     for (int j = 0; j < k; j++)
                     {
                         IAudioSessionControl2 s = null;
-                        try
-                        {
-                            if (se.GetSession(j, out s) == 0) act(s, (ISimpleAudioVolume)s);
-                        }
+                        try { if (se.GetSession(j, out s) == 0) act(s, (ISimpleAudioVolume)s); }
                         catch (COMException) { }        // session vanished meanwhile
                         catch (InvalidCastException) { }
-                        finally { Free(s); }
+                        finally { Audio.Free(s); }
                     }
                 }
-                finally { Free(se); Free(mo); Free(d); }
+                finally { Audio.Free(se); Audio.Free(mo); Audio.Free(d); }
             }
         }
-        finally { Free(devs); Free(en); }
+        finally { Audio.Free(devs); Audio.Free(en); }
     }
-
-    static void Free(object o) { if (o != null) Marshal.ReleaseComObject(o); }
-}
-
-[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
-
-[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int flow, int state, out IMMDeviceCollection c); }
-
-[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceCollection { [PreserveSig] int GetCount(out uint n); [PreserveSig] int Item(uint i, out IMMDevice d); }
-
-[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
-
-[ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IAudioSessionManager2 { void _1(); void _2(); [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e); }
-
-[ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IAudioSessionEnumerator { [PreserveSig] int GetCount(out int n); [PreserveSig] int GetSession(int i, out IAudioSessionControl2 s); }
-
-[ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IAudioSessionControl2
-{
-    [PreserveSig] int GetState(out int s);
-    void _2(); void _3(); void _4(); void _5(); void _6(); void _7(); void _8(); void _9();
-    [PreserveSig] int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string s);
-    [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string s);
-    [PreserveSig] int GetProcessId(out uint pid);
-}
-
-[ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface ISimpleAudioVolume
-{
-    void _1(); void _2();
-    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid ctx);
-    [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m);
 }

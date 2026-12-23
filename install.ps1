@@ -1,7 +1,8 @@
 # Downloads scrcpy if needed, builds AuxShift and starts it.
 # Run: powershell -ExecutionPolicy Bypass -File install.ps1
 # -BuildOnly builds AuxShift.exe without starting it.
-param([switch]$BuildOnly)
+# -Package <file.exe> only makes the single file for the download page, with scrcpy inside.
+param([switch]$BuildOnly, [string]$Package)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
@@ -20,6 +21,24 @@ if (-not (Test-Path "$root\scrcpy\scrcpy.exe")) {
         Expand-Archive "$tmp\scrcpy.zip" "$tmp\files"
         Copy-Item (Get-ChildItem "$tmp\files" -Directory | Select-Object -First 1).FullName "$root\scrcpy" -Recurse
     } finally { Remove-Item $tmp -Recurse -Force }
+}
+
+if ($Package) {
+    $Package = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Package)
+    $tmp = Join-Path $env:TEMP ('auxshift-' + [guid]::NewGuid())
+    New-Item -ItemType Directory "$tmp\files\phone", "$tmp\files\licenses" | Out-Null
+    try {
+        Copy-Item "$root\scrcpy" "$tmp\files" -Recurse
+        Remove-Item "$tmp\files\scrcpy\unpacked.txt", "$tmp\files\scrcpy\*.old" -ErrorAction SilentlyContinue
+        Copy-Item "$root\phone\auxshift-helper.jar" "$tmp\files\phone"
+        Copy-Item "$root\LICENSE", "$root\THIRD-PARTY.md" "$tmp\files\licenses"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory("$tmp\files", "$tmp\files.zip")
+        & "$root\src\build.cmd" $Package "$tmp\files.zip"
+        if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+    } finally { Remove-Item $tmp -Recurse -Force }
+    "Built $Package"
+    exit 0
 }
 
 "Building..."

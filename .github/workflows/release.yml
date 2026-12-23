@@ -1,36 +1,96 @@
-# Pushing a version tag (for example v1.0.0) builds AuxShift and publishes it as a release.
+# Every push to main builds AuxShift.exe and AuxShift.apk and replaces the files the README links to
+# (release "latest"). Pushing a version tag, for example v1.1.0, also publishes them as that version.
 name: Release
 on:
   push:
+    branches: [main]
     tags: ['v*']
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release-${{ github.ref }} # one at a time; the newest push is published last
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - name: Build
+      - name: Build AuxShift.exe
         shell: powershell
-        run: ./install.ps1 -BuildOnly
-      - name: Package
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = 'AuxShift'
-          New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item AuxShift.exe, README.md, LICENSE, THIRD-PARTY.md, scrcpy, docs $dir -Recurse
-          $zip = "AuxShift-$env:GITHUB_REF_NAME-win64.zip"
-          Compress-Archive $dir $zip
-          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File "$zip.sha256" -Encoding ascii
-      - name: Publish
-        shell: powershell
+        run: ./install.ps1 -Package AuxShift.exe
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: AuxShift.exe, if-no-files-found: error }
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: '17' }
+      # Android only installs an update that is signed with the same key as the app on the phone.
+      - name: Get the signing key
         env:
-          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.ANDROID_KEYSTORE }}
         run: |
-          $files = "AuxShift-$env:GITHUB_REF_NAME-win64.zip", "AuxShift-$env:GITHUB_REF_NAME-win64.zip.sha256"
-          $existing = gh release list --json tagName --jq '.[].tagName'
-          if ($existing -contains $env:GITHUB_REF_NAME) { gh release upload $env:GITHUB_REF_NAME $files --clobber }
-          else { gh release create $env:GITHUB_REF_NAME $files --title "AuxShift $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md }
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the repository secret ANDROID_KEYSTORE first. The README explains how, under 'Publishing'."
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "$KEY" | base64 -d > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey > /dev/null
+      - name: Get Flutter
+        run: |
+          git clone --quiet --depth 1 --branch 3.44.2 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Test
+        working-directory: flutter
+        run: flutter test
+      - name: Build AuxShift.apk
+        working-directory: flutter
+        run: |
+          flutter build apk --release --target-platform android-arm,android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/AuxShift.apk"
+      - uses: actions/upload-artifact@v7
+        with: { name: android, path: AuxShift.apk, if-no-files-found: error }
+
+  publish:
+    needs: [windows, android]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - name: Publish
+        run: |
+          (cd files && sha256sum AuxShift.exe AuxShift.apk > SHA256SUMS.txt)
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            tag=latest
+            title='AuxShift, latest build'
+            printf 'Built from %s. Every push to main replaces these files.\n' "$GITHUB_SHA" > notes.md
+            extra=--prerelease # so that GitHub keeps showing the newest version as "Latest"
+          else
+            tag=$GITHUB_REF_NAME
+            title="AuxShift $tag"
+            cp docs/release-notes.md notes.md
+            extra=
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" files/* --clobber
+            gh release edit "$tag" --title "$title" --notes-file notes.md
+            # Only affects the source code archives on the release page.
+            if [ "$tag" = latest ]; then
+              gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true > /dev/null || echo "::warning::The tag 'latest' was not moved."
+            fi
+          else
+            gh release create "$tag" files/* --title "$title" --notes-file notes.md --target "$GITHUB_SHA" $extra
+          fi

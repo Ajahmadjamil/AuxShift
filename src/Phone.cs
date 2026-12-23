@@ -15,6 +15,7 @@ public class Phone
     readonly string scrcpy, adb, wifiFile;
     readonly Action<string> log;
     volatile Process child;
+    readonly Remote remote;
     volatile bool closing, disableWifi, prepared;
     volatile string wifiAddress = "";       // ip:port once set up
     volatile string serial = "";            // so that another phone on the network is never picked
@@ -25,13 +26,17 @@ public class Phone
     public volatile string RestartNote = "";
     public volatile bool WifiEnabled;
     public volatile bool OnWifi;            // current stream goes over Wi-Fi
+    public volatile string Device = "";     // adb name of the phone while streaming, else ""
     public volatile int Pid;                // scrcpy process while streaming, else 0
     public volatile string Status = "Looking for your phone...";
     public volatile string WifiNote = "";
 
+    public Remote Remote { get { return remote; } }
+
     public Phone(string root, Action<string> log)
     {
         this.log = log;
+        remote = new Remote(root, Adb, log);
         scrcpy = Path.Combine(root, @"scrcpy\scrcpy.exe");
         wifiFile = Path.Combine(root, "wireless.txt");
         // Prefer the Android SDK's adb: two different adb versions keep killing each other's server.
@@ -55,7 +60,7 @@ public class Phone
     }
 
     public void Start() { new Thread(Loop) { IsBackground = true }.Start(); }
-    public void Stop() { closing = true; KillChild(); }
+    public void Stop() { closing = true; remote.Close(); KillChild(); }
 
     public void SetWifi(bool on)
     {
@@ -93,7 +98,7 @@ public class Phone
         {
             try { Step(tick++); }
             catch (Exception e) { log("phone: " + e.Message); }
-            Pid = 0;
+            Pid = 0; Device = "";
             for (int i = 0; i < 20 && !closing; i++) Thread.Sleep(100);
         }
     }
@@ -187,7 +192,7 @@ public class Phone
                 return;
             }
         }
-        RestartNote = "Not allowed on the phone. Click to try again";
+        RestartNote = "Not allowed on the phone";
     }
 
     // Lets adb listen on the phone's Wi-Fi address. The phone forgets this when it restarts.
@@ -242,43 +247,44 @@ public class Phone
             {
                 OnWifi = wifi;
                 Status = wifi ? "Phone connected over Wi-Fi" : "Phone connected by USB";
+                Device = device;
                 Pid = p.Id;
+                remote.Connect(device);
                 log("streaming, pid " + p.Id + (wifi ? " wifi" : " usb"));
                 if (wifi && serial == "")
                 {
                     serial = Adb("-s " + device + " shell getprop ro.serialno").Trim();
                     Save();
                 }
-                while (!p.WaitForExit(2000))
+                bool lost = false;
+                for (int tick = 1; !p.WaitForExit(500); tick++)
                 {
+                    int silent = wifi ? remote.SilentMs : 0;
+                    if (silent > 3000 != lost)
+                    {
+                        // Out of Wi-Fi range: the stream itself would hang for a long time, so bring the laptop back now.
+                        lost = !lost;
+                        log(lost ? "phone stopped answering" : "phone is back");
+                        Status = lost ? "Phone out of reach. Laptop audio is on" : "Phone connected over Wi-Fi";
+                        Pid = lost ? 0 : p.Id;
+                    }
+                    if (silent > 10000) { p.Kill(); Adb("disconnect " + device); continue; }
+                    if (tick % 4 != 0 || lost) continue;
                     if (!wifi && WifiEnabled && !prepared) PrepareWifi(device); // Wi-Fi may have been off at first
                     if (setupRestart && WifiEnabled) TurnOnRestart(device);
                 }
+                Device = "";
+                remote.Close();
             }
             Pid = 0; child = null;
             log("stream ended, code " + p.ExitCode);
-            Status = error == "" ? "Reconnecting..." : "Phone audio failed, retrying (see log.txt)";
+            Status = error == "" ? "Reconnecting..." : "Phone audio failed, see log.txt";
         }
     }
 
-    // Asks the adb server directly, so waiting for a phone starts no processes.
-    string[] Devices() { return Ask("host:devices"); }
-
     string[] Ask(string service)
     {
-        try
-        {
-            using (var c = new TcpClient())
-            {
-                c.ReceiveTimeout = 3000;
-                c.Connect("127.0.0.1", 5037);
-                NetworkStream s = c.GetStream();
-                byte[] q = Encoding.ASCII.GetBytes(service.Length.ToString("x4") + service);
-                s.Write(q, 0, q.Length);
-                string r = new StreamReader(s, Encoding.ASCII).ReadToEnd(); // OKAY + 4 hex digits + list
-                return r.Length > 8 ? r.Substring(8).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
-            }
-        }
+        try { return AdbLink.Ask(service); }
         catch (SocketException)
         {
             var psi = new ProcessStartInfo(adb, "start-server") { UseShellExecute = false, CreateNoWindow = true };
@@ -287,7 +293,9 @@ public class Phone
         }
     }
 
-    string Adb(string args)
+    string[] Devices() { return Ask("host:devices"); }
+
+    public string Adb(string args)
     {
         var psi = new ProcessStartInfo(adb, args) { UseShellExecute = false, CreateNoWindow = true };
         psi.RedirectStandardOutput = psi.RedirectStandardError = true;

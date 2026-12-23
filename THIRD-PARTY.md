@@ -1,6 +1,6 @@
 # Third-party software
 
-AuxShift's own code is under the [MIT License](LICENSE). The release download also contains an unmodified copy of the official scrcpy 5.2 Windows package in the `scrcpy` folder. Its parts keep their own licenses:
+AuxShift's own code is under the [MIT License](LICENSE). The `AuxShift.exe` download also contains an unmodified copy of the official scrcpy 5.2 Windows package. It writes it to the `scrcpy` folder next to itself on the first start. Its parts keep their own licenses:
 
 | Component | License | Source |
 |---|---|---|

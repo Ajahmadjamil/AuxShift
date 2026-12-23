@@ -1,136 +1,170 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-class ControlWindow : Form
+// Everything the window displays.
+class View
 {
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
-    static readonly Color Bg = Color.FromArgb(24, 26, 30), Card = Color.FromArgb(38, 41, 47),
-        Fg = Color.FromArgb(240, 242, 245), Dim = Color.FromArgb(165, 171, 181),
-        Accent = Color.FromArgb(22, 128, 82), Live = Color.FromArgb(62, 207, 142);
+    public Mode Mode; public bool Connected, Playing, Wifi, RestartReady, MicLive, CableInstalled;
+    public MicSource Mic = MicSource.Laptop;
+    public string Status = "", WifiNote = "", RestartNote = "", MicNote = "";
+    public string[] Shortcuts = { "", "", "" };
+    public int Delay, MicLevel, PhoneLevel, LaptopLevel;
+}
 
-    readonly Button[] modes = new Button[3];
-    readonly Label dot, status, hint, wifiNote;
-    readonly CheckBox wifi, startup;
-    readonly ComboBox delay;
-    readonly Button restart;
+class ControlWindow : DarkForm
+{
     static readonly int[] Delays = { 40, 60, 120 };
-    readonly float k;
-    bool updating, canSetup;
+    readonly ModeButton[] modes = new ModeButton[3];
+    readonly SoftText status, hint, phoneValue, laptopValue, micNote, wifiNote;
+    readonly Slider phoneLevel, laptopLevel;
+    readonly SoftButton play, getDriver, restart;
+    readonly ChoiceButton[] mics = new ChoiceButton[3];
+    readonly Toggle wifi;
+    readonly Picker delay;
+    string letter = "L"; bool connected; int level = -1;
 
     public event Action<Mode> ModePicked;
-    public event Action<bool> WifiPicked, StartupPicked;
-    public event Action<int> DelayPicked;
-    public event Action RestartPicked;
+    public event Action<bool> WifiPicked;
+    public event Action<MicSource> MicPicked;
+    public event Action<int> DelayPicked, PhoneLevelPicked, LaptopLevelPicked;
+    public event Action<string> KeyPicked;
+    public event Action RestartPicked, SettingsPicked;
     public bool AllowClose;
 
-    public ControlWindow()
+    public ControlWindow() : base("AuxShift", 420, 612, true)
     {
-        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
-        AutoScaleMode = AutoScaleMode.None;
-        Text = "AuxShift";
-        BackColor = Bg; ForeColor = Fg;
-        Font = new Font("Segoe UI", 10f);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(S(420), S(360));
+        var tips = new ToolTip();
+        status = Say(this, "", 34, 51, 316, 24, Ui.F(15, true), Ui.Fg, Ui.Bg, Ui.Left);
+        hint = Say(this, "", 34, 72, 316, 18, Ui.F(12, false), Ui.Dim, Ui.Bg, Ui.Left);
+        var gear = new SoftButton { Glyph = "sliders", GlyphSize = 20, Ink = Ui.Dim, Bounds = Ui.R(360, 48, 44, 44), Text = "Settings", AccessibleName = "Settings" };
+        gear.Click += delegate { if (SettingsPicked != null) SettingsPicked(); };
+        Controls.Add(gear); tips.SetToolTip(gear, "Settings");
 
-        dot = Text_("\u25CF", 20, 16, 22, 26, Dim, 11f);
-        status = Text_("", 42, 16, 358, 26, Fg, 11f);
-        string[] names = { "Laptop", "Phone", "Both" };
+        Cards.Add(Ui.R(16, 106, 388, 92));
+        string[,] m3 = { { "Laptop", "laptop" }, { "Phone", "phone" }, { "Both", "both" } };
         for (int i = 0; i < 3; i++)
         {
             Mode m = (Mode)i;
-            var b = new Button {
-                Text = names[i], Bounds = R(20 + i * 130, 56, 120, 76), FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI Semibold", 13f), ForeColor = Fg, BackColor = Card, Cursor = Cursors.Hand };
-            b.FlatAppearance.BorderSize = 0;
-            b.Click += delegate { if (ModePicked != null) ModePicked(m); };
-            Controls.Add(b); modes[i] = b;
+            modes[i] = new ModeButton(m3[i, 0], m3[i, 1]) { Bounds = Ui.R(20 + i * 128, 110, 124, 84) };
+            modes[i].Click += delegate { if (ModePicked != null) ModePicked(m); };
+            Controls.Add(modes[i]);
         }
-        hint = Text_("", 20, 142, 380, 24, Dim, 9f);
-        wifi = Check("Wireless (Wi-Fi)", 180); wifi.Width = S(190); // leaves room for the delay list
-        wifi.CheckedChanged += delegate { if (!updating && WifiPicked != null) WifiPicked(wifi.Checked); };
-        wifiNote = Text_("", 39, 206, 370, 22, Dim, 9f);
-        delay = new ComboBox { Bounds = R(230, 180, 170, 28), DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-                               BackColor = Card, ForeColor = Fg, Font = new Font("Segoe UI", 9f), AccessibleName = "Wireless delay" };
-        delay.Items.AddRange(new object[] { "Low delay", "Balanced", "Smoothest" });
-        delay.SelectedIndexChanged += delegate { if (!updating && DelayPicked != null) DelayPicked(Delays[delay.SelectedIndex]); };
-        Controls.Add(delay);
-        restart = new Button { Bounds = R(39, 232, 361, 32), FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Fg,
-                               Font = new Font("Segoe UI", 9f), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
-        restart.FlatAppearance.BorderSize = 0;
-        restart.Click += delegate { if (canSetup && RestartPicked != null) RestartPicked(); };
-        Controls.Add(restart);
-        startup = Check("Start with Windows", 280);
-        startup.CheckedChanged += delegate { if (!updating && StartupPicked != null) StartupPicked(startup.Checked); };
-        Text_("Ctrl+Shift+  L laptop    P phone    B both", 20, 322, 380, 24, Dim, 9f);
-    }
 
-    int S(int v) { return (int)Math.Round(v * k); }
-    Rectangle R(int x, int y, int w, int h) { return new Rectangle(S(x), S(y), S(w), S(h)); }
+        Cards.Add(Ui.R(16, 212, 388, 96));
+        phoneLevel = Volume("Phone", 226, Ui.Accent, out phoneValue);
+        phoneLevel.Picked += delegate(int v) { if (PhoneLevelPicked != null) PhoneLevelPicked(v); };
+        laptopLevel = Volume("Laptop", 266, Ui.Gray, out laptopValue);
+        laptopLevel.Picked += delegate(int v) { if (LaptopLevelPicked != null) LaptopLevelPicked(v); };
 
-    Label Text_(string t, int x, int y, int w, int h, Color c, float size)
-    {
-        var l = new Label { Text = t, Bounds = R(x, y, w, h), ForeColor = c, Font = new Font("Segoe UI", size),
-                            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
-        Controls.Add(l); return l;
-    }
+        Media("previous", "Previous track on the phone", 132, 24, tips);
+        play = Media("play-pause", "Play or pause on the phone", 210, 30, tips);
+        play.Glyph = "play"; play.Fill = Ui.Fg; play.Ink = Ui.Bg; play.HoverFill = Color.FromArgb(214, 218, 230);
+        Media("next", "Next track on the phone", 288, 24, tips);
 
-    CheckBox Check(string t, int y)
-    {
-        var c = new CheckBox { Text = t, Bounds = R(22, y, 370, 26), Cursor = Cursors.Hand };
-        Controls.Add(c); return c;
-    }
-
-    public void Show(Mode mode, bool connected, string statusText, bool wifiOn, string note, bool startsWithWindows,
-                     int delayMs, bool restartReady, string restartNote)
-    {
-        updating = true;
-        Set(status, statusText);
-        dot.ForeColor = connected ? Live : Dim;
+        Cards.Add(Ui.R(16, 396, 388, 198)); Lines.Add(new Rectangle(Ui.S(30), Ui.S(512), Ui.S(360), Math.Max(1, (int)Ui.K)));
+        Say(this, "Microphone", 30, 408, 200, 22, Ui.F(14, true), Ui.Fg, Ui.Card, Ui.Left);
+        micNote = Say(this, "", 30, 428, 360, 18, Ui.F(12, false), Ui.Dim, Ui.Card, Ui.Left);
+        getDriver = new SoftButton { Text = "Get phone driver", Font = Ui.F(12.5f, false), Outlined = true, Back = Ui.Card, Bounds = Ui.R(272, 409, 118, 36), AccessibleName = "Get the VB-CABLE driver for the phone microphone" };
+        getDriver.Click += delegate { if (MicPicked != null) MicPicked(MicSource.Phone); };
+        Controls.Add(getDriver); getDriver.BringToFront(); tips.SetToolTip(getDriver, "The phone microphone needs the free VB-CABLE driver");
+        string[,] mc = { { "Phone", "phone" }, { "Laptop", "laptop" }, { "Headset", "headset" } };
         for (int i = 0; i < 3; i++)
         {
-            bool on = (int)mode == i;
-            Color c = on ? Accent : Card;
-            if (modes[i].BackColor != c)
-            {
-                modes[i].BackColor = c;
-                modes[i].FlatAppearance.MouseOverBackColor = on ? Accent : Color.FromArgb(52, 56, 64);
-            }
-            modes[i].AccessibleName = modes[i].Text + (on ? ", selected" : "");
+            MicSource m = (MicSource)i;
+            mics[i] = new ChoiceButton(mc[i, 0], mc[i, 1]) { Back = Ui.Bg, Bounds = Ui.R(33 + i * 119, 459, 116, 36), AccessibleName = mc[i, 0] + " microphone" };
+            mics[i].Click += delegate { if (MicPicked != null) MicPicked(m); };
+            Controls.Add(mics[i]);
         }
-        Set(hint, !connected && mode != Mode.Laptop ? "Laptop audio stays on until the phone connects."
-            : mode == Mode.Laptop ? "Laptop is playing. Phone is muted."
-            : mode == Mode.Phone ? "Phone is playing. Laptop apps are muted." : "Laptop and phone are both playing.");
-        if (wifi.Checked != wifiOn) wifi.Checked = wifiOn;
-        Set(wifiNote, wifiOn ? (note != "" ? note : "On") : "Listen without the cable. Both devices must be on the same Wi-Fi.");
-        int d = Array.IndexOf(Delays, delayMs);
-        if (delay.SelectedIndex != d && !delay.DroppedDown) delay.SelectedIndex = d;
-        delay.Visible = restart.Visible = wifiOn;
-        string rt = restartReady ? "\u2713  Reconnects after a phone restart" : restartNote != "" ? restartNote
-                  : connected ? "Set up reconnecting after a phone restart" : "Connect the phone to set up restart reconnecting";
-        if (restart.Text != rt) restart.Text = rt;
-        bool can = connected && !restartReady;
-        canSetup = can;
-        Color rc = can ? Fg : Dim; // stays enabled: Windows draws disabled text unreadably on dark
-        if (restart.ForeColor != rc) restart.ForeColor = rc;
-        if (startup.Checked != startsWithWindows) startup.Checked = startsWithWindows;
-        updating = false;
+
+        Say(this, "Wireless (Wi-Fi)", 30, 529, 205, 22, Ui.F(14, true), Ui.Fg, Ui.Card, Ui.Left);
+        delay = new Picker(new[] { "Low delay", "Balanced", "Smoothest" }) { Bounds = Ui.R(238, 523, 96, 34), AccessibleName = "Wireless delay" };
+        delay.Picked += delegate(int i) { if (DelayPicked != null) DelayPicked(Delays[i]); };
+        Controls.Add(delay); tips.SetToolTip(delay, "Lower delay may cause short dropouts on weak Wi-Fi");
+        wifi = new Toggle { Back = Ui.Card, Bounds = Ui.R(346, 528, 44, 24), Text = "Wireless (Wi-Fi)", AccessibleName = "Wireless (Wi-Fi)" };
+        wifi.Picked += delegate(bool on) { if (WifiPicked != null) WifiPicked(on); };
+        Controls.Add(wifi);
+        wifiNote = Say(this, "", 30, 563, 360, 20, Ui.F(12, false), Ui.Dim, Ui.Card, Ui.Left);
+        restart = new SoftButton { Text = "Set up phone restart", Font = Ui.F(12, false), Ink = Ui.Accent, Fill = Ui.Card, Back = Ui.Card, Bounds = Ui.R(262, 560, 132, 26),
+                                   AccessibleName = "Set up reconnecting after a phone restart", Visible = false };
+        restart.Click += delegate { if (RestartPicked != null) RestartPicked(); };
+        Controls.Add(restart); restart.BringToFront();
+        tips.SetToolTip(restart, "Reconnect without the cable after the phone restarts");
     }
 
-    static void Set(Label l, string t) { if (l.Text != t) l.Text = t; }
-
-    protected override void OnHandleCreated(EventArgs e)
+    Slider Volume(string name, int y, Color c, out SoftText value)
     {
-        base.OnHandleCreated(e);
-        int on = 1;
-        try { DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { } // dark title bar
+        Say(this, name, 30, y, 60, 30, Ui.F(14, false), Ui.Fg, Ui.Card, Ui.Left);
+        var s = new Slider(c) { Bounds = Ui.R(94, y, 251, 30), Text = name + " volume", AccessibleName = name + " volume" };
+        Controls.Add(s);
+        value = Say(this, "100", 350, y, 40, 30, Ui.F(13.5f, false), Ui.Dim, Ui.Card, Ui.Right);
+        return s;
     }
 
-    // The X button only hides the window; the switcher keeps running near the clock.
+    SoftButton Media(string key, string name, int cx, int r, ToolTip tips)
+    {
+        var b = new SoftButton { Glyph = key, GlyphSize = 18, Circle = true, Bounds = Ui.R(cx - r, 352 - r, r * 2, r * 2), Text = name, AccessibleName = name };
+        b.Click += delegate { if (KeyPicked != null) KeyPicked(key); };
+        Controls.Add(b); tips.SetToolTip(b, name); return b;
+    }
+
+    public void Show(View v)
+    {
+        string l = v.Mode.ToString().Substring(0, 1);
+        if (l != letter || v.Connected != connected) { letter = l; connected = v.Connected; Invalidate(Ui.R(0, 0, 200, 100)); }
+        Put(status, v.Status);
+        Put(hint, !v.Connected && v.Mode != Mode.Laptop ? "Laptop audio stays on until the phone connects."
+            : v.Mode == Mode.Laptop ? "Laptop is playing. Phone is muted."
+            : v.Mode == Mode.Phone ? "Phone is playing. Laptop apps are muted." : "Laptop and phone are both playing.");
+        for (int i = 0; i < 3; i++) modes[i].Set((int)v.Mode == i, v.Shortcuts[i]);
+        phoneLevel.Value = v.PhoneLevel; Put(phoneValue, v.PhoneLevel.ToString());
+        laptopLevel.Value = v.LaptopLevel; Put(laptopValue, v.LaptopLevel.ToString());
+        play.SetGlyph(v.Playing ? "pause" : "play");
+
+        getDriver.Visible = !v.CableInstalled;
+        for (int i = 0; i < 3; i++) mics[i].On = (int)v.Mic == i;
+        Put(micNote, v.MicNote);
+        int mw = Ui.S(getDriver.Visible ? 236 : v.MicLive ? 262 : 360);
+        if (micNote.Width != mw) micNote.Width = mw;
+        int now = v.MicLive ? Math.Min(100, v.MicLevel) : -1;
+        if (now != level) { level = now; Invalidate(Meter); }
+
+        wifi.On = v.Wifi; delay.Visible = v.Wifi; delay.Index = Array.IndexOf(Delays, v.Delay);
+        bool canSetup = v.Wifi && v.Connected && !v.RestartReady;
+        string note = v.WifiNote != "" ? v.WifiNote : "On.";
+        if (!v.Wifi) note = "Listen without the cable, on the same Wi-Fi.";
+        else if (!v.Connected && !v.RestartReady && v.WifiNote == "") note = "On. Connect the phone to set up restart reconnecting.";
+        else if (canSetup && v.RestartNote != "") note = v.RestartNote;
+        else if (v.Connected && v.RestartReady && v.WifiNote == "") note = "On. Reconnects after a phone restart.";
+        Put(wifiNote, note);
+        restart.Visible = canSetup && !v.RestartNote.StartsWith("Unlock"); // hidden while waiting for the phone
+        bool retry = v.RestartNote != "";
+        Put(restart, retry ? "Try again" : "Set up phone restart");
+        Rectangle rb = retry ? Ui.R(320, 560, 74, 26) : Ui.R(262, 560, 132, 26);
+        if (restart.Bounds != rb) restart.Bounds = rb;
+        int w = !restart.Visible ? Ui.S(360) : retry ? Ui.S(288) : Ui.S(230);
+        if (wifiNote.Width != w) wifiNote.Width = w;
+    }
+
+    static Rectangle Meter { get { return Ui.R(306, 426, 84, 5); } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        Graphics g = e.Graphics;
+        Ui.Badge(g, letter, Ui.R(16, 10, 20, 20), connected ? Ui.Accent : Ui.Gray);
+        Ui.Text(g, "AuxShift", Ui.F(13, true), Ui.Fg, Ui.R(46, 8, 160, 24), Ui.Left);
+        using (var b = new SolidBrush(connected ? Ui.Accent : Ui.Gray)) { g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.FillEllipse(b, Ui.R(16, 66, 8, 8)); }
+        Ui.Fill(g, Ui.Bg, Ui.R(30, 456, 360, 42), Ui.S(11)); // behind the microphone choice
+        if (level >= 0)
+        {
+            Rectangle m = Meter;
+            Ui.Fill(g, Ui.Border, m, m.Height / 2f);
+            if (level > 3) Ui.Fill(g, Ui.Accent, new RectangleF(m.X, m.Y, m.Width * level / 100f, m.Height), m.Height / 2f);
+        }
+    }
+
+    // Closing only hides the window; the switcher keeps running near the clock.
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (!AllowClose && e.CloseReason != CloseReason.WindowsShutDown) { e.Cancel = true; Hide(); }

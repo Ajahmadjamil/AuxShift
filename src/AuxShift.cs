@@ -9,7 +9,6 @@ using Microsoft.Win32;
 // Hidden form that owns the hotkeys, tray icon and control window.
 class AuxShift : Form
 {
-    static readonly Keys[] HotKeys = { Keys.L, Keys.P, Keys.B }; // Ctrl+Shift+..., same order as Mode
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "AuxShift";
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
@@ -20,13 +19,22 @@ class AuxShift : Form
     static readonly string LogFile = Path.Combine(Root, "log.txt");
     static readonly object logLock = new object();
 
-    readonly Mixer mixer = new Mixer(Path.Combine(Root, "muted-apps.txt"));
+    readonly Settings settings = new Settings(Root);
+    readonly Mixer mixer = new Mixer(Root);
     readonly Phone phone = new Phone(Root, Log);
+    readonly Mic mic;
+    readonly WebRemote remote;
+    volatile View view = new View();          // what the window and the phone remote show
     readonly NotifyIcon tray = new NotifyIcon();
     readonly ControlWindow window = new ControlWindow();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    SettingsWindow settingsWindow;
     Mode mode = Mode.Laptop;
-    bool shownConnected;
+    bool shownConnected, micWanted, cable;
+    MicSource otherMic = MicSource.Laptop;    // used while the phone is not the microphone
+    string micTarget, micNote = "";
+    int registered, tick;
+    string taken = "";
 
     [STAThread]
     static void Main(string[] args)
@@ -36,7 +44,13 @@ class AuxShift : Form
         using (new Mutex(true, "AuxShiftSwitcher", out first))
         {
             if (!first) { open.Set(); return; } // already running: just bring up its window
-            File.WriteAllText(LogFile, "");
+            try { Unpack.Run(Root); File.WriteAllText(LogFile, ""); }
+            catch (Exception e)
+            {
+                MessageBox.Show("AuxShift cannot save its files here:\n" + Root + "\n\nMove AuxShift.exe to a folder of its own, for example in Documents, and open it again.\n\n" + e.Message,
+                    "AuxShift", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log("error: " + e.Exception); };
@@ -57,7 +71,10 @@ class AuxShift : Form
         menu.Items.Add("Phone audio", null, delegate { SetMode(Mode.Phone); });
         menu.Items.Add("Both", null, delegate { SetMode(Mode.Both); });
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Open app on phone", null, delegate { OpenApp(); });
+        menu.Items.Add("Settings", null, delegate { OpenSettings(); });
         menu.Items.Add("Exit", null, delegate { Quit(); });
+        menu.Renderer = new DarkMenu(); menu.ShowImageMargin = false; menu.ForeColor = Ui.Fg;
         tray.ContextMenuStrip = menu;
         tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) OpenWindow(); };
         tray.Visible = true;
@@ -66,17 +83,26 @@ class AuxShift : Form
         window.WifiPicked += delegate(bool on) { Log("wifi " + on); phone.SetWifi(on); Sync(); };
         window.DelayPicked += delegate(int ms) { Log("wifi delay " + ms); phone.Delay = ms; };
         window.RestartPicked += delegate { Log("restart setup"); phone.SetupRestart(); Sync(); };
-        window.StartupPicked += delegate(bool on) { SetStartup(on); Sync(); };
+        window.MicPicked += PickMic;
+        window.KeyPicked += phone.Remote.Key;
+        window.PhoneLevelPicked += delegate(int v) { settings["level.phone"] = v.ToString(); Sync(); };
+        window.LaptopLevelPicked += delegate(int v) { settings["level.laptop"] = v.ToString(); Sync(); };
+        window.SettingsPicked += OpenSettings;
+        mic = new Mic(Root, phone.Adb, Log);
+        remote = new WebRemote(phone.Adb, Log, delegate { return view; }, delegate(string action, string value) { return (bool)Invoke((Func<bool>)delegate { return FromPhone(action, value); }); });
+        RestoreMicrophone(); // in case the app was closed abruptly last time
+        Audio.Device first = Audio.Microphone(Audio.Devices(true), true, Audio.DefaultMicrophone());
+        if (settings["mic.source"] == "Headset" || settings["mic.source"] == "" && first != null && first.Id == Audio.DefaultMicrophone()) otherMic = MicSource.Headset;
+        CheckMicrophones(false);
+        Mode last;
+        if (settings.Is("remember", true) && Enum.TryParse(settings["mode"], out last)) mode = last;
 
         IntPtr h = Handle; // creates the hidden window that receives hotkeys
-        string taken = "";
-        for (int i = 0; i < HotKeys.Length; i++)
-            if (!RegisterHotKey(h, i, 0x4006, (uint)HotKeys[i])) taken += " Ctrl+Shift+" + HotKeys[i]; // no auto-repeat
-        Log("hotkeys " + (taken == "" ? "ok" : "taken:" + taken));
-        if (taken != "") Tip("Already used by another program:" + taken + ". Use the window instead.");
+        RegisterHotKeys();
+        if (taken != "") Tip("Shortcut already used by another program: " + taken + ". Change it in Settings.");
 
         Sync();
-        timer.Interval = 400;
+        timer.Interval = 200;
         timer.Tick += delegate { Sync(); };
         timer.Start();
         SystemEvents.SessionEnding += delegate { Restore(); };
@@ -87,14 +113,174 @@ class AuxShift : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x0312) SetMode((Mode)(int)m.WParam);
+        if (m.Msg == 0x0312) Do(Settings.Shortcuts[(int)m.WParam][0]);
         base.WndProc(ref m);
+    }
+
+    void RegisterHotKeys()
+    {
+        UnregisterHotKeys();
+        taken = "";
+        for (int i = 0; i < Settings.Shortcuts.Length; i++)
+        {
+            Keys k = settings.Shortcut(Settings.Shortcuts[i][0]);
+            if ((k & Keys.KeyCode) == Keys.None) continue;
+            uint mod = 0x4000u | ((k & Keys.Alt) != 0 ? 1u : 0) | ((k & Keys.Control) != 0 ? 2u : 0) | ((k & Keys.Shift) != 0 ? 4u : 0); // no auto-repeat
+            if (!RegisterHotKey(Handle, i, mod, (uint)(k & Keys.KeyCode))) taken += (taken == "" ? "" : ", ") + Settings.Show(k);
+        }
+        registered = Settings.Shortcuts.Length;
+        Log("hotkeys " + (taken == "" ? "ok" : "taken: " + taken));
+    }
+
+    void UnregisterHotKeys() { for (int i = 0; i < registered; i++) UnregisterHotKey(Handle, i); registered = 0; }
+
+    void Do(string action)
+    {
+        if (action == "laptop") SetMode(Mode.Laptop);
+        else if (action == "phone") SetMode(Mode.Phone);
+        else if (action == "both") SetMode(Mode.Both);
+        else if (action == "mic") SetMic(!micWanted);
+        else phone.Remote.Key(action);
+    }
+
+    // A command from the app on the phone.
+    bool FromPhone(string action, string value)
+    {
+        Mode m; MicSource s; int n;
+        if (action == "mode" && Enum.TryParse(value, out m) && Enum.IsDefined(typeof(Mode), m)) SetMode(m);
+        else if (action == "mic" && Enum.TryParse(value, out s) && Enum.IsDefined(typeof(MicSource), s))
+        {
+            if (s == MicSource.Phone && Audio.Cable(false) == null) return false; // would open a question on the laptop
+            PickMic(s);
+        }
+        else if ((action == "phone" || action == "laptop") && int.TryParse(value, out n) && n >= 0 && n <= 100) { settings["level." + action] = n.ToString(); Sync(); }
+        else return false;
+        return true;
+    }
+
+    void OpenApp()
+    {
+        if (remote.Ready) remote.Open(delegate { BeginInvoke((Action)delegate { Tip("Install the AuxShift app on the phone first"); }); });
+        else Tip(settings.Is("remote", true) ? "Connect the phone first" : "Turn on the phone remote in Settings first");
+    }
+
+    void OpenSettings()
+    {
+        if (settingsWindow != null) { settingsWindow.Activate(); return; }
+        settingsWindow = new SettingsWindow(settings, StartsWithWindows()) { Icon = tray.Icon, TakenShortcuts = delegate { return taken; } };
+        settingsWindow.StartupPicked += SetStartup;
+        settingsWindow.AppPicked += OpenApp;
+        settingsWindow.Changed += delegate { Sync(); };
+        settingsWindow.Recording += delegate(bool on) { if (on) UnregisterHotKeys(); else RegisterHotKeys(); };
+        settingsWindow.FormClosed += delegate { settingsWindow = null; if (registered == 0) RegisterHotKeys(); };
+        settingsWindow.Show();
+    }
+
+    void SetMic(bool on)
+    {
+        cable = Audio.Cable(false) != null;
+        if (on && !cable)
+        {
+            Sync();
+            if (MessageBox.Show("To act as a microphone, the phone needs a virtual audio cable on this laptop.\n\n" +
+                "VB-CABLE is a free (donationware) driver. Install it as administrator, restart Windows, then turn this on again.\n\nOpen its download page?",
+                "AuxShift", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                System.Diagnostics.Process.Start("https://vb-audio.com/Cable/");
+            return;
+        }
+        micWanted = on;
+        Log("mic wanted " + on);
+        Sync();
+        if (!window.Visible) Tip(on ? (phone.Pid == 0 ? "Phone microphone turns on when the phone connects" : "Phone microphone on") : "Phone microphone off");
+    }
+
+    void CheckOutput()
+    {
+        try { string to = Audio.LeaveCable(); if (to != null) { Log("sound output moved from the virtual cable to " + to); Tip("Sound now plays on " + to); } }
+        catch (Exception e) { Log("sound output: " + e.Message); }
+    }
+
+    void PickMic(MicSource m)
+    {
+        if (m == MicSource.Phone) { SetMic(true); return; }
+        otherMic = m;
+        settings["mic.source"] = m.ToString();
+        settings["mic.previous"] = ""; // the choice below replaces the microphone from before
+        if (micWanted) { micWanted = false; mic.Stop(); }
+        Log("microphone: " + m);
+        CheckMicrophones(true);
+        Sync();
+    }
+
+    // Finds the chosen laptop or headset microphone. Makes it Windows' default when just picked,
+    // or when the headset connects or disconnects; otherwise leaves the user's Windows settings alone.
+    void CheckMicrophones(bool picked)
+    {
+        try
+        {
+            System.Collections.Generic.List<Audio.Device> all = Audio.Devices(true);
+            string now = Audio.DefaultMicrophone();
+            Audio.Device laptop = Audio.Microphone(all, false, now), headset = Audio.Microphone(all, true, now);
+            Audio.Device want = otherMic == MicSource.Headset && headset != null ? headset : laptop;
+            string id = want == null ? "" : want.Id;
+            if (!micWanted && want != null && id != now && (picked || micTarget != null && micTarget != id))
+            {
+                Audio.SetDefaultMicrophone(id); now = id;
+                Log("default microphone: " + want.Name);
+            }
+            micTarget = id;
+            Audio.Device used = all.Find(delegate(Audio.Device d) { return d.Id == now; });
+            bool jack = Audio.JackInUse();
+            micNote = want == null ? "No microphone found"
+                : id != now && used != null ? "Windows is using " + used.Name
+                : want == headset ? want.Name
+                : otherMic == MicSource.Headset ? (jack ? "Headphone jack, if it has a mic" : "No headset found, using laptop")
+                : jack && headset == null ? "A plugged-in headset may take over" : "Using the laptop's own mic";
+        }
+        catch (Exception e) { Log("microphones: " + e.Message); }
+    }
+
+    // While the phone is the microphone, apps that use Windows' default microphone get it automatically.
+    void UseMicrophone()
+    {
+        if (!settings.Is("mic.default", true)) { RestoreMicrophone(); return; }
+        if (settings["mic.previous"] != "") return;
+        try
+        {
+            Audio.Device c = Audio.Cable(true);
+            string now = Audio.DefaultMicrophone();
+            if (c == null || now == null || now == c.Id) return;
+            settings["mic.previous"] = now; // record first, then change
+            Audio.SetDefaultMicrophone(c.Id);
+            Log("default microphone: phone");
+        }
+        catch (Exception e) { Log("default microphone: " + e.Message); }
+    }
+
+    void RestoreMicrophone()
+    {
+        string old = settings["mic.previous"];
+        if (old == "") return;
+        try
+        {
+            Audio.Device c = Audio.Cable(true);
+            if (c != null && Audio.DefaultMicrophone() == c.Id) // unless changed by hand
+            {
+                System.Collections.Generic.List<Audio.Device> all = Audio.Devices(true);
+                if (!all.Exists(delegate(Audio.Device d) { return d.Id == old; })) // a headset that is gone by now
+                { Audio.Device l = Audio.Microphone(all, false, null); if (l != null) old = l.Id; }
+                Audio.SetDefaultMicrophone(old);
+            }
+            Log("default microphone: restored");
+        }
+        catch (Exception e) { Log("default microphone: " + e.Message); }
+        settings["mic.previous"] = "";
     }
 
     void OpenWindow()
     {
-        Sync();
         window.Show();
+        Sync();
         if (window.WindowState == FormWindowState.Minimized) window.WindowState = FormWindowState.Normal;
         window.Activate();
     }
@@ -102,6 +288,7 @@ class AuxShift : Form
     void SetMode(Mode m)
     {
         mode = m;
+        settings["mode"] = m.ToString();
         Log("mode " + m + " connected=" + (phone.Pid != 0));
         Sync();
         if (window.Visible) return; // the window already shows it
@@ -113,13 +300,20 @@ class AuxShift : Form
     {
         int pid = phone.Pid;
         bool conn = pid != 0;
+        int pl = settings.Number("level.phone", 100, 0, 100), ll = settings.Number("level.laptop", 100, 0, 100);
+        mixer.PhoneLevel = pl / 100f; mixer.LaptopLevel = ll / 100f;
+        mixer.KeepAudible = new System.Collections.Generic.HashSet<string>(settings.KeepAudible, StringComparer.OrdinalIgnoreCase);
+        phone.Remote.Hold(mode == Mode.Laptop && settings.Is("pause", true));
+        if (tick++ % 25 == 0) { cable = Audio.Cable(false) != null; CheckOutput(); CheckMicrophones(false); }
+        mic.Sync(micWanted, phone.Device);
+        if (mic.Live) UseMicrophone(); else if (!micWanted) RestoreMicrophone();
         try { mixer.Apply(mode, pid); } catch (Exception e) { Log("mixer: " + e.Message); }
         string key = mode + (conn ? "+" : "-");
         if ((string)tray.Tag != key)
         {
             tray.Tag = key;
             Icon old = tray.Icon;
-            tray.Icon = MakeIcon(mode.ToString().Substring(0, 1), conn ? Color.SeaGreen : Color.DimGray);
+            tray.Icon = MakeIcon(mode.ToString().Substring(0, 1), conn ? Ui.Accent : Ui.Gray);
             window.Icon = tray.Icon;
             if (old != null) { DestroyIcon(old.Handle); old.Dispose(); }
             tray.Text = "AuxShift: " + mode + (conn ? " (phone connected)" : " (phone not connected)");
@@ -127,10 +321,18 @@ class AuxShift : Form
         if (conn != shownConnected)
         {
             shownConnected = conn;
-            if (!window.Visible) Tip(conn ? phone.Status + ". Ctrl+Shift+P for phone, L for laptop." : "Phone disconnected. Laptop audio is on.");
+            if (!window.Visible) Tip(conn ? phone.Status + ". " + Settings.Show(settings.Shortcut("phone")) + " for phone audio." : "Phone disconnected. Laptop audio is on.");
         }
-        window.Show(mode, conn, phone.Status, phone.WifiEnabled, phone.WifiNote, StartsWithWindows(),
-                    phone.Delay, phone.RestartReady, phone.RestartNote);
+        view = new View {
+            Mode = mode, Connected = conn, Status = phone.Status, Wifi = phone.WifiEnabled, WifiNote = phone.WifiNote, Delay = phone.Delay,
+            RestartReady = phone.RestartReady, RestartNote = phone.RestartNote, PhoneLevel = pl, LaptopLevel = ll,
+            Mic = micWanted ? MicSource.Phone : otherMic, MicLive = mic.Live, MicLevel = mic.Level, CableInstalled = cable,
+            MicNote = !micWanted ? micNote : mic.Live ? "On. In apps, choose \"CABLE Output\"" : mic.Status,
+            Playing = conn && phone.Remote.Playing,
+            Shortcuts = new[] { Settings.Show(settings.Shortcut("laptop")), Settings.Show(settings.Shortcut("phone")), Settings.Show(settings.Shortcut("both")) } };
+        if (window.Visible) window.Show(view);
+        remote.Sync(settings.Is("remote", true) ? phone.Device : "");
+        remote.Tell();
     }
 
     static string RunCommand { get { return "\"" + Application.ExecutablePath + "\" --tray"; } }
@@ -152,25 +354,22 @@ class AuxShift : Form
     {
         using (var bmp = new Bitmap(32, 32))
         using (Graphics g = Graphics.FromImage(bmp))
-        using (var br = new SolidBrush(c))
-        using (var f = new Font("Segoe UI", 22, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-            g.FillEllipse(br, 0, 0, 31, 31);
-            g.DrawString(t, f, Brushes.White, new RectangleF(0, 0, 32, 32), sf);
+            Ui.Badge(g, t, new Rectangle(0, 0, 31, 31), c);
             return Icon.FromHandle(bmp.GetHicon());
         }
     }
 
-    void Restore() { try { mixer.Apply(Mode.Both, phone.Pid); } catch { } }
+    void Restore() { try { mixer.LaptopLevel = 1; mixer.Apply(Mode.Both, phone.Pid); RestoreMicrophone(); } catch { } }
 
     void Quit()
     {
         timer.Stop();
+        mic.Stop();
         Restore();
+        remote.Stop();
         phone.Stop();
-        for (int i = 0; i < HotKeys.Length; i++) UnregisterHotKey(Handle, i);
+        UnregisterHotKeys();
         tray.Visible = false;
         window.AllowClose = true;
         Log("exit");

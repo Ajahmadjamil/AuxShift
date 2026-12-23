@@ -1,9 +1,15 @@
 # Built or downloaded by install.ps1
 *.exe
 scrcpy/
+licenses/
 
 # Personal: logs, phone serial number, network address, app settings
 log.txt
 wireless.txt
 wifi-delay.txt
 muted-apps.txt
+app-volumes.txt
+settings.txt
+
+# Android Studio, if this folder is opened instead of flutter/
+.idea/
