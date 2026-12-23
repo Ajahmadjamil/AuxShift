@@ -7,7 +7,7 @@ Written in C# with Windows Forms for .NET Framework 4.8. It is compiled with the
 | File | Purpose |
 |---|---|
 | `AuxShift.cs` | Start of the program, shortcuts, tray icon, and `Sync()`, which ties everything together |
-| `Window.cs` | Main window, and `View`, the state it shows |
+| `Window.cs` | Main window, including the on/off switch, and `View`, the state it shows |
 | `SettingsWindow.cs` | Settings window |
 | `Settings.cs` | Reads and writes `settings.txt`; default shortcuts |
 | `Ui.cs` | Colours, icons and the drawn buttons, sliders and switches |

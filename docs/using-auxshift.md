@@ -15,6 +15,15 @@
 
 Closing the window keeps AuxShift running near the clock. Right-click its icon and choose **Exit** to quit.
 
+## On and off
+
+The **AuxShift** switch at the top of the window turns the whole feature on or off. The phone app has the same switch.
+
+- **On:** AuxShift finds the phone and starts sound, as usual.
+- **Off:** streaming, the helper, the phone microphone and muting all stop. Laptop apps are unmuted, volumes and the microphone go back to how they were, and the phone is free to play. AuxShift stays open so you can turn it on again.
+
+The last on or off choice is remembered.
+
 ## Modes
 
 | Mode | Laptop apps | Phone | Shortcut |
@@ -25,7 +34,7 @@ Closing the window keeps AuxShift running near the clock. Right-click its icon a
 
 If the phone is not connected, laptop sound always stays on, whatever the mode is.
 
-You can switch from the window, the shortcuts, the icon near the clock, the phone app, its Quick Settings tile or its notification.
+You can switch from the window, the shortcuts, the icon near the clock, the phone app, its Quick Settings tile or its notification. These work only while AuxShift is on.
 
 ## Other shortcuts
 

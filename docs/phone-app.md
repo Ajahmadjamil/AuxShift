@@ -10,7 +10,7 @@ A Flutter app for Android only, in `flutter/`. It is a remote control: sound nev
 | File | Purpose |
 |---|---|
 | `main.dart` | Start of the app |
-| `home_page.dart` | The screen: modes, volumes, microphone, help |
+| `home_page.dart` | The screen: on/off, modes, volumes, microphone, help |
 | `quick_controls.dart` | The switches for the notification and the tile |
 | `remote.dart` | Keeps the screen in step with the laptop |
 | `desktop.dart` | Sends requests to the desktop app |

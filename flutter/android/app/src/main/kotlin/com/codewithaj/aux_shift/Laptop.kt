@@ -12,10 +12,12 @@ object Laptop {
     /** Runs requests one after another, off the main thread. */
     val worker = Executors.newSingleThreadExecutor()
 
-    data class State(val mode: String, val connected: Boolean)
+    data class State(val on: Boolean, val mode: String, val connected: Boolean)
 
     /** Null when the laptop does not answer. */
     fun state(): State? = call("/state", null)
+
+    fun setOn(on: Boolean): State? = call("/do", "on=${if (on) 1 else 0}")
 
     fun setMode(mode: String): State? = call("/do", "mode=$mode")
 
@@ -32,7 +34,7 @@ object Laptop {
                 c.outputStream.use { it.write(body.toByteArray()) }
             }
             val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-            State(j.getString("mode"), j.getBoolean("connected"))
+            State(j.getBoolean("on"), j.getString("mode"), j.getBoolean("connected"))
         } finally {
             c.disconnect()
         }

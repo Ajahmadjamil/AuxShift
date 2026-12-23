@@ -12,7 +12,7 @@ class FakeDesktop implements Desktop {
   final sent = <String>[];
   Completer<void>? hold;
   DesktopState now = const DesktopState(
-      mode: Mode.phone, connected: true, status: 'Phone connected over Wi-Fi', phoneLevel: 100, laptopLevel: 40,
+      on: true, mode: Mode.phone, connected: true, status: 'Phone connected over Wi-Fi', phoneLevel: 100, laptopLevel: 40,
       mic: MicSource.laptop, micNote: "Using the laptop's own mic", cableInstalled: true);
 
   @override
@@ -25,6 +25,7 @@ class FakeDesktop implements Desktop {
     sent.add('$action=$value');
     await hold?.future;
     return now = switch (action) {
+      'on' => now.copyWith(on: value == '1'),
       'mode' => now.copyWith(mode: Mode.values.byName(value.toLowerCase())),
       'mic' => now.copyWith(mic: MicSource.values.byName(value.toLowerCase())),
       'phone' => now.copyWith(phoneLevel: int.parse(value)),
@@ -120,7 +121,7 @@ void main() {
   });
 
   testWidgets('says the laptop plays while the phone is out of reach', (t) async {
-    desktop.now = const DesktopState(mode: Mode.phone, connected: false, status: 'Phone out of reach', phoneLevel: 1, laptopLevel: 1, mic: MicSource.laptop, micNote: '', cableInstalled: true);
+    desktop.now = const DesktopState(on: true, mode: Mode.phone, connected: false, status: 'Phone out of reach', phoneLevel: 1, laptopLevel: 1, mic: MicSource.laptop, micNote: '', cableInstalled: true);
     await open(t);
     expect(find.text('Laptop audio stays on until the phone is back.'), findsOneWidget);
     await close(t);
@@ -128,7 +129,7 @@ void main() {
 
   testWidgets('phone microphone needs the cable', (t) async {
     const n = "Using the laptop's own mic";
-    desktop.now = const DesktopState(mode: Mode.laptop, connected: true, status: 'x', phoneLevel: 1, laptopLevel: 1, mic: MicSource.laptop, micNote: n, cableInstalled: false);
+    desktop.now = const DesktopState(on: true, mode: Mode.laptop, connected: true, status: 'x', phoneLevel: 1, laptopLevel: 1, mic: MicSource.laptop, micNote: n, cableInstalled: false);
     await open(t);
     await t.tap(find.text('Phone').last);
     await t.pumpAndSettle();
@@ -158,13 +159,30 @@ void main() {
     addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     await open(t);
     await t.pump();
-    await t.tap(find.byType(Switch));
+    await t.tap(find.widgetWithText(SwitchListTile, 'Notification controls'));
     await t.pumpAndSettle();
-    expect(t.widget<Switch>(find.byType(Switch)).value, isTrue);
+    expect(t.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, 'Notification controls')).value, isTrue);
     await t.tap(find.text('Add'));
     await t.pumpAndSettle();
     expect(find.text('Add'), findsNothing);
     expect(find.byIcon(Icons.check), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('the master switch turns AuxShift off and on', (t) async {
+    final remote = await open(t);
+    expect(find.text('Find the phone and play its sound'), findsOneWidget);
+    await t.tap(find.widgetWithText(SwitchListTile, 'AuxShift'));
+    await t.pumpAndSettle();
+    expect(desktop.sent, ['on=0']);
+    expect(remote.state!.on, isFalse);
+    expect(find.text('AuxShift is off. Laptop and phone sound play as usual. Turn it on to start again.'), findsOneWidget);
+    expect(find.text('Both'), findsNothing);
+    await t.tap(find.widgetWithText(SwitchListTile, 'AuxShift'));
+    await t.pumpAndSettle();
+    expect(desktop.sent, ['on=0', 'on=1']);
+    expect(remote.state!.on, isTrue);
+    expect(find.text('Both'), findsOneWidget);
     await close(t);
   });
 }

@@ -30,6 +30,7 @@ public class Phone
     public volatile int Pid;                // scrcpy process while streaming, else 0
     public volatile string Status = "Looking for your phone...";
     public volatile string WifiNote = "";
+    public volatile bool Enabled = true;    // master switch: find the phone and stream, or stay idle
 
     public Remote Remote { get { return remote; } }
 
@@ -61,6 +62,15 @@ public class Phone
 
     public void Start() { new Thread(Loop) { IsBackground = true }.Start(); }
     public void Stop() { closing = true; remote.Close(); KillChild(); }
+
+    // Off: stop the stream and helper, but keep looking so the phone app can turn AuxShift back on.
+    public void SetEnabled(bool on)
+    {
+        if (on == Enabled) return;
+        Enabled = on;
+        if (!on) { remote.Close(); KillChild(); Status = "AuxShift is off"; }
+        else Status = "Looking for your phone...";
+    }
 
     public void SetWifi(bool on)
     {
@@ -98,7 +108,8 @@ public class Phone
         {
             try { Step(tick++); }
             catch (Exception e) { log("phone: " + e.Message); }
-            Pid = 0; Device = "";
+            Pid = 0;
+            if (Enabled) Device = "";
             for (int i = 0; i < 20 && !closing; i++) Thread.Sleep(100);
         }
     }
@@ -129,6 +140,11 @@ public class Phone
             Thread.Sleep(1500);
             return;
         }
+        if (!Enabled)
+        {
+            Idle(usb, wifi, unauthorized, tick);
+            return;
+        }
         if (usb != null)
         {
             if (WifiEnabled && !prepared) PrepareWifi(usb);
@@ -152,6 +168,25 @@ public class Phone
             WifiNote = RestartReady ? "Looking for the phone. Unlock it and check its Wi-Fi"
                                     : "Not found. Same Wi-Fi? If the phone restarted, plug it in once";
         }
+    }
+
+    // Keep the adb link so the phone app can turn AuxShift back on, without starting sound.
+    void Idle(string usb, string wifi, bool unauthorized, int tick)
+    {
+        Pid = 0;
+        Status = "AuxShift is off";
+        if (usb != null) { Device = usb; return; }
+        if (WifiEnabled && wifi != null) { Device = wifi; WifiNote = ""; return; }
+        Device = "";
+        if (!WifiEnabled || wifiAddress == "" || tick % 2 != 0) return;
+        foreach (string address in Addresses())
+            if (Adb("connect " + address).Contains("connected to"))
+            {
+                log("connected to " + address);
+                if (wifiAddress != address) { wifiAddress = address; Save(); }
+                return;
+            }
+        if (unauthorized) Status = "AuxShift is off";
     }
 
     // Where the phone may be: announced secure port first (it changes every time), then the fixed port.

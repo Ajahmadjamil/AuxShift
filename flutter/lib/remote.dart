@@ -47,6 +47,7 @@ class Remote extends ChangeNotifier {
     _show(answer);
   }
 
+  void setOn(bool value) => _change('on', value ? '1' : '0', (s) => s.copyWith(on: value));
   void setMode(Mode m) => _change('mode', _name(m), (s) => s.copyWith(mode: m));
   void setMic(MicSource m) => _change('mic', _name(m), (s) => s.copyWith(mic: m));
   void setPhoneLevel(int v) => _change('phone', '$v', (s) => s.copyWith(phoneLevel: v));

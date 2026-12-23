@@ -13,12 +13,12 @@ void main() {
       final body = await utf8.decodeStream(r);
       seen.add('${r.method} ${r.uri} ${r.headers.value('host')} ${r.headers.value('x-auxshift')} ${r.headers.contentLength} $body');
       r.response.statusCode = body == 'mode=Nope' ? 400 : 200;
-      r.response.write('{"mode":"Both","connected":true,"status":"ok","phone":100,"laptop":0,"mic":"Headset","micNote":"","cable":true}');
+      r.response.write('{"on":true,"mode":"Both","connected":true,"status":"ok","phone":100,"laptop":0,"mic":"Headset","micNote":"","cable":true}');
       await r.response.close();
     });
     final d = HttpDesktop(port: server.port);
     final s = await d.state();
-    expect((s.mode, s.mic, s.phoneLevel, s.laptopLevel), (Mode.both, MicSource.headset, 100, 0));
+    expect((s.on, s.mode, s.mic, s.phoneLevel, s.laptopLevel), (true, Mode.both, MicSource.headset, 100, 0));
     await d.send('mode', 'Phone');
     await expectLater(d.send('mode', 'Nope'), throwsA(isA<Refused>()));
     expect(seen.take(2), ['GET /state localhost:8765 null -1 ', 'POST /do localhost:8765 1 10 mode=Phone']);

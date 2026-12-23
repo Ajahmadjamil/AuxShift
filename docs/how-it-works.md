@@ -16,6 +16,10 @@ Phone microphone ----------------+         +--> VB-CABLE --> laptop apps
 
 `adb` is Android's debugging connection. All traffic between phone and laptop goes through it, over the cable or Wi-Fi.
 
+## On and off
+
+The master switch is in the window and in the phone app. When it is off, AuxShift stops the stream, the helper and the phone microphone, and puts the Windows mixer and default microphone back. It still watches for the phone so the phone app can turn it on again. When it is on, it finds the phone and starts the service.
+
 ## Sound from the phone
 
 1. AuxShift looks for the phone, by USB first and then by Wi-Fi.

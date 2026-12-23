@@ -26,19 +26,28 @@ class ModeTile : TileService() {
 
     override fun onClick() = Laptop.worker.execute {
         val now = Laptop.state()
-        val next = if (now == null || !now.connected) now
-            else Laptop.setMode(Laptop.modes[(Laptop.modes.indexOf(now.mode) + 1) % Laptop.modes.size])
+        val next = when {
+            now == null -> null
+            !now.on -> Laptop.setOn(true)
+            !now.connected -> now
+            else -> Laptop.setMode(Laptop.modes[(Laptop.modes.indexOf(now.mode) + 1) % Laptop.modes.size])
+        }
         show(next)
         ModeNotification.update(applicationContext, next)
     }
 
     private fun show(s: Laptop.State?) = main.post {
         val t = qsTile ?: return@post
-        val on = s != null && s.connected
+        val live = s != null && s.on && s.connected
         t.label = "AuxShift"
-        t.subtitle = if (on) s!!.mode else "Not connected"
-        t.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
-        t.icon = Icon.createWithResource(this, Laptop.icon(if (on) s!!.mode else "Both"))
+        t.subtitle = when {
+            s == null -> "Not connected"
+            !s.on -> "Off"
+            live -> s.mode
+            else -> "Not connected"
+        }
+        t.state = if (s != null && !s.on) Tile.STATE_INACTIVE else if (live) Tile.STATE_ACTIVE else Tile.STATE_UNAVAILABLE
+        t.icon = Icon.createWithResource(this, Laptop.icon(if (live) s!!.mode else "Both"))
         t.updateTile()
     }
 }

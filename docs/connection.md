@@ -8,6 +8,7 @@ The desktop app runs a small web server (`src/WebRemote.cs`) that only this lapt
 
 ```json
 {
+  "on": true,
   "mode": "Phone",
   "connected": true,
   "status": "Phone connected by USB",
@@ -19,7 +20,7 @@ The desktop app runs a small web server (`src/WebRemote.cs`) that only this lapt
 }
 ```
 
-`phone` and `laptop` are volumes from 0 to 100. `cable` says whether VB-CABLE is installed.
+`on` is the master switch. `phone` and `laptop` are volumes from 0 to 100. `cable` says whether VB-CABLE is installed.
 
 ## Sending a command
 
@@ -27,10 +28,13 @@ The desktop app runs a small web server (`src/WebRemote.cs`) that only this lapt
 
 | Body | Values |
 |---|---|
+| `on=` | `1` or `0` |
 | `mode=` | `Laptop`, `Phone`, `Both` |
 | `mic=` | `Phone`, `Laptop`, `Headset` |
 | `phone=` | 0 to 100 |
 | `laptop=` | 0 to 100 |
+
+While AuxShift is off, only `on=1` is accepted.
 
 The answer is the new state. The body can have at most 100 bytes, and its length must be sent.
 

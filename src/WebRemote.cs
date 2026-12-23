@@ -65,7 +65,15 @@ class WebRemote
     {
         if (!Ready || telling) return;
         View v = state(); string mode = v.Mode.ToString(), d = device; bool fresh = told == "";
-        if (!v.Connected || told == mode && sinceTold.ElapsedMilliseconds < 60000) return;
+        bool live = v.On && v.Connected;
+        if (!live)
+        {
+            if (told == "") return;
+            telling = true; told = "";
+            ThreadPool.QueueUserWorkItem(delegate { try { lock (work) if (Ready && device == d) Report(d, "", false, false); } finally { telling = false; } });
+            return;
+        }
+        if (told == mode && sinceTold.ElapsedMilliseconds < 60000) return;
         telling = true; told = mode; sinceTold.Restart();
         ThreadPool.QueueUserWorkItem(delegate { try { lock (work) if (Ready && device == d) Report(d, mode, true, fresh); } finally { telling = false; } });
     }
@@ -145,7 +153,7 @@ class WebRemote
     byte[] State()
     {
         View v = state();
-        return Encoding.UTF8.GetBytes("{\"mode\":\"" + v.Mode + "\",\"connected\":" + (v.Connected ? "true" : "false") + ",\"status\":" + Quote(v.Status) +
+        return Encoding.UTF8.GetBytes("{\"on\":" + (v.On ? "true" : "false") + ",\"mode\":\"" + v.Mode + "\",\"connected\":" + (v.Connected ? "true" : "false") + ",\"status\":" + Quote(v.Status) +
             ",\"phone\":" + v.PhoneLevel + ",\"laptop\":" + v.LaptopLevel + ",\"mic\":\"" + v.Mic + "\",\"micNote\":" + Quote(v.MicNote) +
             ",\"cable\":" + (v.CableInstalled ? "true" : "false") + "}");
     }

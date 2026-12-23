@@ -8,6 +8,7 @@ enum MicSource { phone, laptop, headset }
 /// What the desktop app reports about itself.
 class DesktopState {
   const DesktopState({
+    required this.on,
     required this.mode,
     required this.connected,
     required this.status,
@@ -19,6 +20,7 @@ class DesktopState {
   });
 
   factory DesktopState.fromJson(Map<String, dynamic> j) => DesktopState(
+        on: j['on'] as bool,
         mode: Mode.values.byName((j['mode'] as String).toLowerCase()),
         connected: j['connected'] as bool,
         status: j['status'] as String,
@@ -29,6 +31,8 @@ class DesktopState {
         cableInstalled: j['cable'] as bool,
       );
 
+  /// Master switch: when false the laptop has stopped finding the phone and restored normal sound.
+  final bool on;
   final Mode mode;
   final bool connected;
   final String status;
@@ -39,7 +43,8 @@ class DesktopState {
   /// VB-CABLE is installed on the laptop, so the phone can be its microphone.
   final bool cableInstalled;
 
-  DesktopState copyWith({Mode? mode, MicSource? mic, int? phoneLevel, int? laptopLevel}) => DesktopState(
+  DesktopState copyWith({bool? on, Mode? mode, MicSource? mic, int? phoneLevel, int? laptopLevel}) => DesktopState(
+        on: on ?? this.on,
         mode: mode ?? this.mode,
         connected: connected,
         status: status,

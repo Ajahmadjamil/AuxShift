@@ -48,7 +48,12 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       _Header(state: s, checked: widget.remote.checked),
                       const SizedBox(height: 18),
-                      if (s != null) ..._controls(s) else if (widget.remote.checked) const _Help(),
+                      if (s != null) ...[
+                        _Power(on: s.on, onChanged: widget.remote.setOn),
+                        const SizedBox(height: 14),
+                        if (s.on) ..._controls(s) else const _Off(),
+                      ] else if (widget.remote.checked)
+                        const _Help(),
                       const QuickControls(),
                     ],
                   );
@@ -111,6 +116,7 @@ class _Header extends StatelessWidget {
     final s = state;
     final title = s?.status ?? (checked ? 'Not connected' : 'Connecting...');
     final hint = switch (s?.mode) {
+      Mode() when s != null && !s.on => 'Turn it on to find the phone and start sound.',
       Mode() when !s!.connected => 'Laptop audio stays on until the phone is back.',
       Mode.laptop => 'Laptop is playing. Phone is paused or muted.',
       Mode.phone => 'Phone is playing. Laptop apps are muted.',
@@ -139,6 +145,35 @@ class _Header extends StatelessWidget {
       ]),
     );
   }
+}
+
+class _Power extends StatelessWidget {
+  const _Power({required this.on, required this.onChanged});
+
+  final bool on;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Aux.card,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: SwitchListTile(
+          title: const Text('AuxShift'),
+          subtitle: Text(on ? 'Find the phone and play its sound' : 'Off. Sound is back to normal.', style: const TextStyle(color: Aux.dim)),
+          value: on,
+          onChanged: onChanged,
+        ),
+      );
+}
+
+class _Off extends StatelessWidget {
+  const _Off();
+
+  @override
+  Widget build(BuildContext context) => const _Card(
+        child: Text('AuxShift is off. Laptop and phone sound play as usual. Turn it on to start again.', style: TextStyle(color: Aux.dim, height: 1.4)),
+      );
 }
 
 class _Help extends StatelessWidget {

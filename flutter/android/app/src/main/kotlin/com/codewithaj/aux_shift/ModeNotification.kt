@@ -42,7 +42,7 @@ object ModeNotification {
     /** [fresh]: a new connection, which brings back a notification the user swiped away. */
     fun update(c: Context, s: Laptop.State?, fresh: Boolean = false) {
         if (!wanted(c)) return
-        if (s == null || !s.connected || s.mode !in Laptop.modes) {
+        if (s == null || !s.on || !s.connected || s.mode !in Laptop.modes) {
             manager(c).cancel(ID)
             return
         }
@@ -91,7 +91,8 @@ object ModeNotification {
 /** Reports from the desktop app, sent through adb. The manifest lets only the adb shell send them. */
 class LaptopReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        val state = Laptop.State(i.getStringExtra("mode") ?: "", i.getBooleanExtra("connected", false))
+        val connected = i.getBooleanExtra("connected", false)
+        val state = Laptop.State(connected, i.getStringExtra("mode") ?: "", connected)
         ModeNotification.update(c, state, i.getBooleanExtra("fresh", false))
     }
 }
